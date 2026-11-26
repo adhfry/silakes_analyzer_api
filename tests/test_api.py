@@ -233,13 +233,13 @@ def test_akun_baru_ditautkan_ke_pegawai_silakes_dan_reset_sandi(klien):
 
 def test_foto_akun_hanya_untuk_pemilik_dan_admin(app, klien, tmp_path):
     import pytest
-    from app.layanan.sumber_silakes import GalatSumber, kueri_foto_pegawai, periksa_baca_saja
+    from app.layanan.sumber_silakes import GalatSumber, kueri_pegawai, periksa_baca_saja
     from app.ekstensi import db
     from app.models import Pengguna
-    # kueri foto pegawai hanya membaca kolom foto dan menolak username yang dapat menyisipkan SQL
-    periksa_baca_saja(kueri_foto_pegawai('jazilah@labkesmas'))
+    # kueri pegawai hanya membaca kolom foto dan email, dan menolak username yang dapat menyisipkan SQL
+    periksa_baca_saja(kueri_pegawai('jazilah@labkesmas'))
     with pytest.raises(GalatSumber):
-        kueri_foto_pegawai("x' OR '1'='1")
+        kueri_pegawai("x' OR '1'='1")
     folder = tmp_path / 'foto'
     folder.mkdir()
     (folder / 'petugas.jpg').write_bytes(b'\xff\xd8\xff\xe0uji')

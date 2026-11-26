@@ -7,11 +7,13 @@ jenis kelamin, umur, dan teks hasil enam parameter panel. Nama, NIK, alamat, tel
 tidak pernah diambil.
 
 Satuan dan nilai rujukan dibaca dari tabel pemeriksaans dan reference_ranges, juga dengan akses baca saja.
-Foto akun pengguna prototipe dibaca dari data pegawai SiLAKES (kolom users.foto dan berkasnya), juga baca saja.
+Foto dan email akun pengguna prototipe dibaca dari data pegawai SiLAKES (kolom users.foto beserta berkasnya dan
+users.email), juga baca saja. Email pegawai dipakai sebagai tujuan kode OTP.
 
 SumberBerkas membaca TSV dengan kolom yang sama. Dipakai untuk pengujian otomatis.
 """
 import csv
+import json
 import os
 import re
 import shlex
@@ -86,11 +88,24 @@ _AKUN_SILAKES = re.compile(r'[a-z0-9._@-]{3,60}')
 _JALUR_FOTO = re.compile(r'foto/foto_[0-9a-f-]{36}\.(jpg|jpeg|png|webp)')
 
 
-def kueri_foto_pegawai(akun):
-    """Jalur foto pegawai aktif pada tabel users SiLAKES. Kolom lain (NIP, telepon, alamat) tidak dibaca."""
+_EMAIL = re.compile(r'[^@\s]{1,64}@[^@\s]+\.[^@\s]+')
+
+
+def email_valid(email):
+    """Email dengan huruf kecil bila bentuknya wajar dan paling banyak 120 karakter, selain itu None."""
+    email = (email or '').strip().lower()
+    return email if len(email) <= 120 and _EMAIL.fullmatch(email) else None
+
+
+def kueri_pegawai(akun):
+    """Jalur foto dan email pegawai aktif pada tabel users SiLAKES. Kolom lain (NIP, telepon, alamat) tidak dibaca."""
     if not _AKUN_SILAKES.fullmatch(akun or ''):
         raise GalatSumber('Username SiLAKES tidak valid: ' + str(akun)[:60])
-    return f"SELECT foto FROM users WHERE username = '{akun}' AND is_active = 1 LIMIT 1;"
+    return f"SELECT foto, email FROM users WHERE username = '{akun}' AND is_active = 1 LIMIT 1;"
+
+
+def _tidak_ditemukan(akun):
+    return GalatSumber('Akun SiLAKES %s tidak ditemukan atau tidak aktif.' % akun)
 
 
 class SumberSsh:
@@ -137,13 +152,17 @@ class SumberSsh:
     def ambil_rujukan(self):
         return self._jalankan(kueri_rujukan())
 
-    def ambil_foto_pegawai(self, akun):
-        """Membaca berkas foto pegawai dari penyimpanan publik SiLAKES dengan `cat` (baca saja).
-        Mengembalikan (isi berkas, ekstensi)."""
-        baris = self._jalankan(kueri_foto_pegawai(akun))
-        jalur = baris[0]['foto'] if baris else ''
-        if not _JALUR_FOTO.fullmatch(jalur):
-            raise GalatSumber('Akun SiLAKES %s tidak ditemukan, tidak aktif, atau belum memiliki foto.' % akun)
+    def ambil_pegawai(self, akun):
+        """Email dan foto pegawai aktif: {'email': str atau None, 'foto': (isi berkas, ekstensi) atau None}.
+        Berkas foto dibaca dari penyimpanan publik SiLAKES dengan `cat` (baca saja)."""
+        baris = self._jalankan(kueri_pegawai(akun))
+        if not baris:
+            raise _tidak_ditemukan(akun)
+        jalur = baris[0].get('foto') or ''
+        return {'email': email_valid(baris[0].get('email')),
+                'foto': self._baca_foto(jalur) if _JALUR_FOTO.fullmatch(jalur) else None}
+
+    def _baca_foto(self, jalur):
         lengkap = self.berkas_env.rsplit('/', 1)[0] + '/storage/app/public/' + jalur
         try:
             r = subprocess.run(self._perintah('cat ' + shlex.quote(lengkap)), capture_output=True, timeout=60)
@@ -158,15 +177,25 @@ class SumberBerkas:
     def __init__(self, path, folder_foto=None):
         self.path, self.folder_foto = path, folder_foto
 
-    def ambil_foto_pegawai(self, akun):
-        """Pengganti foto pegawai untuk pengujian: <folder_foto>/<username SiLAKES>.jpg."""
+    def ambil_pegawai(self, akun):
+        """Pengganti data pegawai untuk pengujian: foto <folder_foto>/<username SiLAKES>.jpg dan email dari
+        <folder_foto>/pegawai.json ({username SiLAKES: email}). Pegawai ada bila salah satunya ada."""
         if not _AKUN_SILAKES.fullmatch(akun or ''):
             raise GalatSumber('Username SiLAKES tidak valid: ' + str(akun)[:60])
-        path = os.path.join(self.folder_foto or '', akun + '.jpg')
-        if not self.folder_foto or not os.path.isfile(path):
-            raise GalatSumber('Akun SiLAKES %s tidak ditemukan, tidak aktif, atau belum memiliki foto.' % akun)
-        with open(path, 'rb') as f:
-            return f.read(), 'jpg'
+        folder = self.folder_foto or ''
+        path = os.path.join(folder, akun + '.jpg')
+        daftar = os.path.join(folder, 'pegawai.json')
+        email = None
+        if folder and os.path.isfile(daftar):
+            with open(daftar, encoding='utf-8') as f:
+                email = json.load(f).get(akun)
+        foto = None
+        if folder and os.path.isfile(path):
+            with open(path, 'rb') as f:
+                foto = (f.read(), 'jpg')
+        if foto is None and email is None:
+            raise _tidak_ditemukan(akun)
+        return {'email': email_valid(email), 'foto': foto}
 
     def ambil_profil(self, sejak, berubah_sejak=None):
         # Berkas uji tidak memiliki kolom waktu perubahan; seluruh baris sejak tanggal awal dibaca.

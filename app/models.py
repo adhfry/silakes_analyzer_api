@@ -28,11 +28,65 @@ class Pengguna(db.Model):
     akun_silakes = db.Column(db.String(60))
     # Nama berkas foto pegawai di folder instance/foto, disalin dari data pegawai SiLAKES.
     foto = db.Column(db.String(100))
+    # Tujuan email OTP dan undangan akun.
+    email = db.Column(db.String(120), unique=True)
+    # Naik setiap kali kata sandi berubah, sehingga token JWT lama di perangkat lain tertolak.
+    versi_token = db.Column(db.Integer, nullable=False, default=0)
+    # Akun yang dihapus admin diarsipkan, tidak dibuang, agar riwayat tindak lanjutnya tetap utuh.
+    dihapus_pada = db.Column(db.DateTime)
+    dihapus_oleh = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'))
+    alasan_hapus = db.Column(db.Text)
+
+    @property
+    def boleh_masuk(self):
+        return self.status_aktif and self.dihapus_pada is None
 
     def ke_dict(self):
         return {'id_pengguna': self.id_pengguna, 'nama': self.nama, 'username': self.username,
-                'peran': self.peran, 'status_aktif': self.status_aktif, 'dibuat_pada': _waktu(self.dibuat_pada),
-                'akun_silakes': self.akun_silakes, 'ada_foto': bool(self.foto)}
+                'email': self.email, 'peran': self.peran, 'status_aktif': self.status_aktif,
+                'dibuat_pada': _waktu(self.dibuat_pada), 'akun_silakes': self.akun_silakes,
+                'ada_foto': bool(self.foto)}
+
+
+TUJUAN_OTP = ('lupa_sandi', 'ubah_sandi')
+STATUS_OTP = ('aktif', 'terverifikasi', 'dipakai', 'hangus', 'diganti')
+
+
+class PermintaanOtp(db.Model):
+    """Satu baris untuk setiap kode OTP yang dikirim (termasuk kirim ulang).
+
+    Permintaan lupa kata sandi untuk akun yang tidak ada tetap dicatat dengan id_pengguna dan hash_kode
+    kosong, agar jeda kirim ulang dan batas per jam berlaku sama dan respons tidak membedakan akun.
+    """
+    __tablename__ = 'permintaan_otp'
+    id_permintaan = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    token_permintaan = db.Column(db.String(64), nullable=False, unique=True)
+    # HMAC dari tujuan dan username atau email yang diketik, sehingga isian aslinya tidak disimpan.
+    kunci_identitas = db.Column(db.String(64), nullable=False, index=True)
+    id_pengguna = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), index=True)
+    tujuan = db.Column(db.String(20), nullable=False)
+    hash_kode = db.Column(db.String(64))
+    # Hash kata sandi baru yang menunggu konfirmasi OTP (ubah kata sandi dari tab Akun).
+    sandi_tertunda = db.Column(db.String(255))
+    hash_token_atur = db.Column(db.String(64))
+    atur_sampai = db.Column(db.DateTime)
+    alamat_ip = db.Column(db.String(45), nullable=False, index=True)
+    percobaan_salah = db.Column(db.Integer, nullable=False, default=0)
+    status = db.Column(db.String(15), nullable=False, default='aktif')
+    dibuat_pada = db.Column(db.DateTime, nullable=False, index=True)
+    kedaluwarsa_pada = db.Column(db.DateTime, nullable=False)
+    dipakai_pada = db.Column(db.DateTime)
+
+
+class LogKeamanan(db.Model):
+    """Catatan permintaan OTP, kode salah, dan perubahan kata sandi untuk penelusuran penyalahgunaan."""
+    __tablename__ = 'log_keamanan'
+    id_log = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    waktu = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
+    aksi = db.Column(db.String(30), nullable=False, index=True)
+    id_pengguna = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), index=True)
+    alamat_ip = db.Column(db.String(45))
+    keterangan = db.Column(db.String(255))
 
 
 class LogSinkronisasi(db.Model):

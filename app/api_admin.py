@@ -9,8 +9,8 @@ from .api import sinkronisasi_terakhir
 from .auth import galat, wajib_masuk
 from .ekstensi import db
 from .layanan import sinkronisasi
-from .layanan.foto_pegawai import simpan_foto
-from .layanan.sumber_silakes import GalatSumber, SumberBerkas, SumberSsh
+from .layanan.pegawai import tautkan_pegawai
+from .layanan.sumber_silakes import GalatSumber, SumberBerkas, SumberSsh, email_valid
 from .models import PERAN, ModelDeteksi, Pengguna
 
 bp = Blueprint('admin', __name__, url_prefix='/api/admin')
@@ -50,19 +50,26 @@ def _periksa(data, baru):
             return 'Kata sandi paling sedikit 8 karakter.'
     if 'status_aktif' in data and not isinstance(data['status_aktif'], bool):
         return 'Status aktif harus true atau false.'
+    if data.get('email') and not email_valid(str(data['email'])):
+        return 'Format email tidak valid.'
     akun = str(data.get('akun_silakes') or '').strip().lower()
     if akun and not _AKUN_SILAKES.match(akun):
         return 'Username SiLAKES 3 sampai 60 karakter: huruf kecil, angka, titik, garis bawah, minus, atau @.'
     return None
 
 
-def _tautkan(p, akun):
-    """Ambil foto pegawai SiLAKES untuk akun p. Mengembalikan pesan galat, atau None bila berhasil."""
+def _tautkan(p, akun, ambil_email=True):
+    """Ambil foto dan email pegawai SiLAKES untuk akun p. Mengembalikan pesan galat, atau None bila berhasil."""
     try:
-        simpan_foto(p, akun, buat_sumber(), current_app.config['FOLDER_FOTO'])
+        tautkan_pegawai(p, akun, buat_sumber(), current_app.config['FOLDER_FOTO'], ambil_email)
     except GalatSumber as e:
         return str(e)
     return None
+
+
+def _email_dipakai(email, id_pengguna=None):
+    lain = Pengguna.query.filter(Pengguna.email == email).first()
+    return lain is not None and lain.id_pengguna != id_pengguna
 
 
 @bp.post('/pengguna')
@@ -77,9 +84,15 @@ def tambah_pengguna():
         return galat('Username sudah dipakai.', 409)
     p = Pengguna(nama=data['nama'].strip(), username=username, peran=data['peran'],
                  kata_sandi=generate_password_hash(data['kata_sandi']), status_aktif=data.get('status_aktif', True))
+    # Email yang diisi admin dipakai apa adanya; bila kosong, email diambil dari data pegawai SiLAKES.
+    email = email_valid(str(data.get('email') or ''))
+    if email:
+        if _email_dipakai(email):
+            return galat('Email sudah dipakai akun lain.', 409)
+        p.email = email
     akun = str(data.get('akun_silakes') or '').strip().lower()
     if akun:
-        pesan = _tautkan(p, akun)
+        pesan = _tautkan(p, akun, ambil_email=not email)
         if pesan:
             return galat(pesan, 400)
     db.session.add(p)
@@ -113,6 +126,13 @@ def ubah_pengguna(id_pengguna):
         p.peran = data['peran']
     if 'status_aktif' in data:
         p.status_aktif = data['status_aktif']
+    email = None
+    if 'email' in data:
+        email = email_valid(str(data.get('email') or ''))
+        if email and _email_dipakai(email, p.id_pengguna):
+            db.session.rollback()
+            return galat('Email sudah dipakai akun lain.', 409)
+        p.email = email
     if data.get('kata_sandi'):
         # reset kata sandi oleh admin: kata sandi lama tidak diperlukan dan tidak pernah ditampilkan
         p.kata_sandi = generate_password_hash(data['kata_sandi'])
@@ -120,8 +140,8 @@ def ubah_pengguna(id_pengguna):
         akun = str(data.get('akun_silakes') or '').strip().lower()
         if not akun:
             p.akun_silakes = None
-        elif akun != p.akun_silakes or not p.foto:
-            pesan = _tautkan(p, akun)
+        elif akun != p.akun_silakes or not p.foto or not p.email:
+            pesan = _tautkan(p, akun, ambil_email=not email)
             if pesan:
                 db.session.rollback()
                 return galat(pesan, 400)

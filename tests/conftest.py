@@ -54,13 +54,15 @@ def app(tmp_path):
                       'SQLALCHEMY_DATABASE_URI': 'sqlite:///' + str(tmp_path / 'uji.db'),
                       'FOLDER_FOTO': str(tmp_path / 'foto'), 'FOLDER_FOTO_UJI': str(tmp_path / 'foto_silakes'),
                       'FOLDER_MODEL': str(folder_model), 'BERKAS_MASTER': str(tmp_path / 'master.json'),
-                      'SUMBER_SINKRON': 'berkas', 'BERKAS_SINKRON': str(berkas), 'SINKRON_SEJAK': '2026-11-01'})
+                      'SUMBER_SINKRON': 'berkas', 'BERKAS_SINKRON': str(berkas), 'SINKRON_SEJAK': '2026-11-01',
+                      'EMAIL_MODE': 'berkas', 'FOLDER_KOTAK_SURAT': str(tmp_path / 'kotak_surat')})
     with app.app_context():
         db.create_all()
         sandi = generate_password_hash(KATA_SANDI)
         db.session.add_all([
             Pengguna(nama='Admin Uji', username='admin', kata_sandi=sandi, peran='admin'),
-            Pengguna(nama='Petugas Uji', username='petugas', kata_sandi=sandi, peran='petugas'),
+            Pengguna(nama='Petugas Uji', username='petugas', kata_sandi=sandi, peran='petugas',
+                     email='petugas@uji.test'),
             Pengguna(nama='Petugas Nonaktif', username='nonaktif', kata_sandi=sandi, peran='petugas',
                      status_aktif=False),
             ModelDeteksi(versi='uji', ambang=0.5, tanggal_latih=date(2026, 11, 6), roc_auc_validasi=0.75,

@@ -7,6 +7,7 @@ import click
 from flask import Flask, jsonify
 from sqlalchemy import inspect as sa_inspect, text
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash
 
 from .config import Config
@@ -21,10 +22,14 @@ def create_app(konfigurasi=None):
     os.makedirs(app.config['FOLDER_MODEL'], exist_ok=True)
     os.makedirs(os.path.dirname(app.config['BERKAS_MASTER']), exist_ok=True)
     db.init_app(app)
+    if app.config['PROXY_TERPERCAYA']:
+        n = app.config['PROXY_TERPERCAYA']
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
 
-    from . import api, api_admin
+    from . import api, api_admin, api_akun
     app.register_blueprint(api.bp)
     app.register_blueprint(api_admin.bp)
+    app.register_blueprint(api_akun.bp)
 
     @app.errorhandler(HTTPException)
     def galat_http(e):
@@ -39,42 +44,110 @@ def create_app(konfigurasi=None):
     return app
 
 
+# Kolom yang ditambahkan sesudah basis data pertama dibuat. Hanya ditambah, tidak pernah diubah atau dihapus,
+# sehingga data lama tetap utuh.
+KOLOM_TAMBAHAN = {
+    'pengguna': [('akun_silakes', 'VARCHAR(60)'), ('foto', 'VARCHAR(100)'), ('email', 'VARCHAR(120)'),
+                 ('versi_token', 'INTEGER NOT NULL DEFAULT 0'), ('dihapus_pada', 'DATETIME'),
+                 ('dihapus_oleh', 'INTEGER REFERENCES pengguna (id_pengguna)'), ('alasan_hapus', 'TEXT')],
+}
+# SQLite tidak dapat menambah kolom UNIQUE lewat ALTER TABLE, sehingga keunikan email dijaga indeks.
+INDEKS_TAMBAHAN = ['CREATE UNIQUE INDEX IF NOT EXISTS ux_pengguna_email ON pengguna (email)']
+
+
+def migrasi(echo=print):
+    """Buat tabel yang belum ada dan tambahkan kolom baru pada tabel lama. Aman dijalankan berulang."""
+    db.create_all()
+    for tabel, daftar in KOLOM_TAMBAHAN.items():
+        ada = {k['name'] for k in sa_inspect(db.engine).get_columns(tabel)}
+        for nama, tipe in daftar:
+            if nama not in ada:
+                with db.engine.begin() as kon:
+                    kon.execute(text('ALTER TABLE %s ADD COLUMN %s %s' % (tabel, nama, tipe)))
+                echo('Kolom %s.%s ditambahkan.' % (tabel, nama))
+    with db.engine.begin() as kon:
+        for perintah in INDEKS_TAMBAHAN:
+            kon.execute(text(perintah))
+
+
 def daftar_perintah(app):
     from .models import ModelDeteksi, Pengguna
 
     @app.cli.command('init-db')
     def init_db():
-        """Buat tabel basis data prototipe (tujuh tabel PDM). Aman dijalankan ulang pada basis data lama."""
-        db.create_all()
-        # basis data yang dibuat sebelum kolom penautan pegawai SiLAKES ada: tambahkan kolomnya tanpa mengubah data
-        kolom = [k['name'] for k in sa_inspect(db.engine).get_columns('pengguna')]
-        for nama, tipe in (('akun_silakes', 'VARCHAR(60)'), ('foto', 'VARCHAR(100)')):
-            if nama not in kolom:
-                with db.engine.begin() as kon:
-                    kon.execute(text('ALTER TABLE pengguna ADD COLUMN %s %s' % (nama, tipe)))
-                click.echo('Kolom pengguna.%s ditambahkan.' % nama)
-        click.echo('Tabel dibuat: ' + ', '.join(sorted(db.metadata.tables)))
+        """Buat tabel basis data prototipe sesuai PDM. Aman dijalankan ulang pada basis data lama."""
+        migrasi(click.echo)
+        click.echo('Tabel: ' + ', '.join(sorted(db.metadata.tables)))
 
     @app.cli.command('foto-silakes')
     @click.option('--username', required=True, help='Username akun pada prototipe.')
     @click.option('--akun-silakes', required=True, help='Username pegawai yang sama pada SiLAKES.')
     def foto_silakes(username, akun_silakes):
-        """Tautkan akun prototipe dengan data pegawai SiLAKES dan salin fotonya (baca saja).
+        """Tautkan akun prototipe dengan data pegawai SiLAKES, lalu salin foto dan emailnya (baca saja).
         Dipakai untuk admin pertama; akun lain ditautkan admin dari form akun pada aplikasi."""
-        from .layanan.foto_pegawai import simpan_foto
-        from .layanan.sumber_silakes import GalatSumber, SumberSsh
+        from .api_admin import buat_sumber
+        from .layanan.pegawai import tautkan_pegawai
+        from .layanan.sumber_silakes import GalatSumber
         p = Pengguna.query.filter_by(username=username.lower()).first()
         if p is None:
             raise click.ClickException('Akun %s tidak ada pada basis data prototipe.' % username)
-        c = app.config
         try:
-            ukuran = simpan_foto(p, akun_silakes.lower(), SumberSsh(c['SILAKES_SSH_HOST'], c['SILAKES_ENV'],
-                                                                   c['GARAM_PASIEN']), c['FOLDER_FOTO'])
+            info = tautkan_pegawai(p, akun_silakes.lower(), buat_sumber(), app.config['FOLDER_FOTO'])
         except GalatSumber as e:
             raise click.ClickException(str(e))
         db.session.commit()
-        click.echo('Akun %s ditautkan ke pegawai SiLAKES %s; foto disalin (%d byte).'
-                   % (p.username, akun_silakes.lower(), ukuran))
+        click.echo('Akun %s ditautkan ke pegawai SiLAKES %s; %s.' % (p.username, akun_silakes.lower(), _ringkas(p, info)))
+
+    @app.cli.command('segarkan-pegawai')
+    def segarkan_pegawai():
+        """Baca ulang foto dan email semua akun yang ditautkan ke pegawai SiLAKES (baca saja).
+        Email yang sudah diisi admin tidak ditimpa."""
+        from .api_admin import buat_sumber
+        from .layanan.pegawai import tautkan_pegawai
+        from .layanan.sumber_silakes import GalatSumber
+        sumber = buat_sumber()
+        daftar = Pengguna.query.filter(Pengguna.akun_silakes.isnot(None), Pengguna.dihapus_pada.is_(None)).all()
+        for p in daftar:
+            try:
+                info = tautkan_pegawai(p, p.akun_silakes, sumber, app.config['FOLDER_FOTO'], ambil_email=not p.email)
+            except GalatSumber as e:
+                db.session.rollback()
+                click.echo('%s: %s' % (p.username, e))
+                continue
+            db.session.commit()
+            click.echo('%s: %s.' % (p.username, _ringkas(p, info)))
+        click.echo('%d akun tertaut diperiksa.' % len(daftar))
+
+    @app.cli.command('cek-email')
+    @click.option('--kirim-ke', default=None, help='Alamat tujuan email uji. Tanpa opsi ini hanya login SMTP yang diuji.')
+    def cek_email(kirim_ke):
+        """Tampilkan akun SMTP yang dipakai (kata sandi tidak ditampilkan), uji login, dan bila diminta kirim
+        satu email uji."""
+        import smtplib
+        from .layanan import surel
+        c = app.config
+        click.echo('EMAIL_MODE : %s' % c['EMAIL_MODE'])
+        try:
+            atur = surel.pengaturan_smtp(c)
+        except surel.GalatSurel as e:
+            raise click.ClickException(str(e))
+        for k in ('sumber', 'host', 'port', 'enkripsi', 'username', 'pengirim'):
+            click.echo('%-11s: %s' % (k, atur[k]))
+        click.echo('password   : %s' % ('terisi' if atur['password'] else 'kosong'))
+        click.echo('Gmail      : %s' % ('ya' if atur['host'].lower() == 'smtp.gmail.com' else 'tidak'))
+        try:
+            with surel.buka_smtp(atur) as server:
+                server.noop()
+        except (OSError, smtplib.SMTPException) as e:
+            raise click.ClickException('Login SMTP gagal: %s' % e.__class__.__name__)
+        click.echo('Login SMTP : berhasil')
+        if kirim_ke:
+            try:
+                surel.kirim(dict(c, EMAIL_MODE='smtp'), kirim_ke, 'Uji email SiLAKES Analyzer',
+                            'Email ini dikirim perintah flask cek-email untuk memastikan email OTP dapat terkirim.\n')
+            except surel.GalatSurel as e:
+                raise click.ClickException(str(e))
+            click.echo('Email uji  : terkirim ke %s' % kirim_ke)
 
     @app.cli.command('buat-admin')
     @click.option('--username', required=True)
@@ -117,3 +190,9 @@ def daftar_perintah(app):
         db.session.add(m)
         db.session.commit()
         click.echo('Model %s aktif (ROC-AUC validasi %.4f, ambang %.3f).' % (versi, m.roc_auc_validasi, m.ambang))
+
+def _ringkas(p, info):
+    from .layanan.surel import samarkan
+    return 'foto %s, email %s' % ('disalin' if info['foto'] else 'tidak ada di SiLAKES',
+                                  samarkan(p.email) if info['email'] else
+                                  ('tetap %s' % samarkan(p.email) if p.email else 'tidak ada di SiLAKES'))

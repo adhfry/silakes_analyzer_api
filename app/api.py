@@ -29,7 +29,8 @@ def masuk():
     if not username or not kata_sandi:
         return galat('Username dan kata sandi wajib diisi.', 400)
     p = Pengguna.query.filter_by(username=username).first()
-    if p is None or not check_password_hash(p.kata_sandi, kata_sandi):
+    # Akun yang diarsipkan diperlakukan seperti akun yang tidak ada.
+    if p is None or p.dihapus_pada is not None or not check_password_hash(p.kata_sandi, kata_sandi):
         return galat('Username atau kata sandi salah.', 401)
     if not p.status_aktif:
         return galat('Akun tidak aktif. Hubungi admin.', 403)
