@@ -169,6 +169,8 @@ sudo -u www-data env SILAKES_SSH_HOST=lokal .venv/bin/flask --app wsgi.py cek-em
 sudo supervisorctl restart silakes-analyzer
 ```
 
+Catatan pemasangan revisi sidang (28 November 2026, commit `b9515bc`): folder `instance/` dicadangkan ke `/var/backups/silakes-analyzer/` sebelum `init-db`; `init-db` menambah kolom dan tabel baru tanpa menghapus data (980 profil, 101 perlu ditinjau tetap utuh). Berkas nginx di server memuat blok HTTPS milik certbot, sehingga berkas `deploy/analyzer.silakes.labkesdasumenep.id` tidak disalin utuh: hanya blok `location /api/ws` yang disisipkan sebelum `location /`, lalu `nginx -t` dan `systemctl reload nginx`. Konfigurasi supervisor disalin utuh, lalu `supervisorctl reread` dan `update`. Uji asap: `POST /api/auth/masuk` kosong 400, `PUT /api/akun/profil` tanpa token 401, WebSocket 101, dan aplikasi rilis dari emulator mendapat 401 untuk akun yang tidak ada.
+
 Perintah `flask` lain (misalnya `buat-admin`, `impor-model`) dijalankan dengan cara yang sama, sebagai `www-data` dan dengan `SILAKES_SSH_HOST=lokal`, agar berkas di `instance/` tetap milik proses layanan.
 
 ## Pengujian
