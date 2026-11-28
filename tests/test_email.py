@@ -82,8 +82,7 @@ def test_email_akun_diambil_dari_pegawai_silakes(app, klien, tmp_path):
     pegawai(tmp_path, {'pegawai@lab': 'Pegawai.Lab@Contoh.Test', 'tanpafoto@lab': 'tanpafoto@contoh.test',
                        'kembar@lab': 'petugas@uji.test'})
     ha = token(klien, 'admin')
-    data = {'nama': 'Pegawai Lab', 'username': 'pegawai', 'peran': 'petugas', 'kata_sandi': 'sandi-awal-1',
-            'akun_silakes': 'pegawai@lab'}
+    data = {'nama': 'Pegawai Lab', 'username': 'pegawai', 'peran': 'petugas', 'akun_silakes': 'pegawai@lab'}
     r = klien.post('/api/admin/pengguna', json=data, headers=ha)
     assert r.status_code == 201, r.get_json()
     assert r.get_json()['email'] == 'pegawai.lab@contoh.test' and r.get_json()['ada_foto'] is True

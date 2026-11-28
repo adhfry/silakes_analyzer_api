@@ -9,11 +9,12 @@ from ..models import Pengguna
 from .sumber_silakes import GalatSumber
 
 
-def tautkan_pegawai(pengguna, akun_silakes, sumber, folder, ambil_email=True):
+def tautkan_pegawai(pengguna, akun_silakes, sumber, folder, ambil_email=True, ambil_foto=True):
     """Ambil foto dan email pegawai SiLAKES untuk `pengguna`.
 
     Melempar GalatSumber bila akun SiLAKES tidak ditemukan atau emailnya sudah dipakai akun prototipe lain.
-    `ambil_email=False` dipakai bila admin mengisi email sendiri. Data yang tidak ada di SiLAKES tidak
+    `ambil_email=False` dipakai bila admin mengisi email sendiri, dan `ambil_foto=False` bila foto akun diunggah dari
+    aplikasi. Data yang tidak ada di SiLAKES tidak
     menghapus data akun yang sudah ada, kecuali foto milik pegawai lain saat tautan diganti.
     Mengembalikan {'foto': bool, 'email': bool}: data apa yang berhasil diambil.
     """
@@ -26,17 +27,19 @@ def tautkan_pegawai(pengguna, akun_silakes, sumber, folder, ambil_email=True):
     ganti_pegawai = pengguna.akun_silakes not in (None, akun_silakes)
     os.makedirs(folder, exist_ok=True)
     lama = pengguna.foto
-    if data['foto'] is not None:
+    if ambil_foto and data['foto'] is not None:
         isi, ext = data['foto']
         nama = '%s.%s' % (pengguna.username, ext)
         with open(os.path.join(folder, nama), 'wb') as f:
             f.write(isi)
         pengguna.foto = nama
-    elif ganti_pegawai:
+        pengguna.foto_sumber = 'silakes'
+    elif ambil_foto and ganti_pegawai:
         pengguna.foto = None
+        pengguna.foto_sumber = None
     if lama and lama != pengguna.foto and os.path.isfile(os.path.join(folder, lama)):
         os.remove(os.path.join(folder, lama))
     if email:
         pengguna.email = email
     pengguna.akun_silakes = akun_silakes
-    return {'foto': data['foto'] is not None, 'email': bool(email)}
+    return {'foto': ambil_foto and data['foto'] is not None, 'email': bool(email)}

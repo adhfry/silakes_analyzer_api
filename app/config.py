@@ -38,8 +38,10 @@ class Config:
 
     FOLDER_MODEL = os.environ.get('FOLDER_MODEL') or os.path.join(INSTANCE, 'model')
     BERKAS_MASTER = os.path.join(INSTANCE, 'master_pemeriksaan.json')
-    # Foto akun pengguna yang disalin dari data pegawai SiLAKES (perintah flask foto-silakes).
+    # Foto akun: disalin dari data pegawai SiLAKES (flask foto-silakes) atau diunggah dari aplikasi.
     FOLDER_FOTO = os.environ.get('FOLDER_FOTO') or os.path.join(INSTANCE, 'foto')
+    # Unggahan foto paling besar 2 MB (app/layanan/foto.py); batas permintaan sedikit di atasnya agar galatnya jelas.
+    MAX_CONTENT_LENGTH = 3 * 1024 * 1024
 
     # Sumber sinkronisasi: 'ssh' membaca SiLAKES produksi (sesi READ ONLY), 'berkas' membaca TSV lokal.
     SUMBER_SINKRON = os.environ.get('SUMBER_SINKRON', 'ssh')
@@ -67,8 +69,24 @@ class Config:
     # Batas OTP: masa berlaku, kode salah, jeda kirim ulang bertingkat, dan jumlah permintaan per jam.
     OTP_BERLAKU_DETIK = 600
     OTP_MAKS_SALAH = 5
+    # Jeda sebelum kode boleh dicoba lagi setelah salah ke-1, ke-2, dan seterusnya; setelah tahap terakhir jedanya
+    # tetap 5 menit. Kode OTP hangus setelah salah 5 kali, kode undangan setelah salah 10 kali.
+    OTP_JEDA_SALAH = (10, 30, 60, 120, 300)
     OTP_JEDA_KIRIM_ULANG = (60, 120, 300)
     OTP_MAKS_PER_AKUN_JAM = 5
     OTP_MAKS_PER_IP_JAM = 20
+    # Kode undangan akun baru berlaku lebih lama karena pengguna belum tentu membuka email pada hari yang sama.
+    UNDANGAN_BERLAKU_DETIK = 72 * 3600
+    UNDANGAN_MAKS_SALAH = 10
+    # Setelah kode undangan benar, pengguna punya waktu longgar untuk membuat kata sandi (tanpa hitung mundur di layar).
+    UNDANGAN_ATUR_DETIK = 3600
     # Kata sandi saat ini yang salah pada ubah kata sandi, per akun per jam.
     SANDI_MAKS_SALAH_JAM = 5
+
+    # Notifikasi FCM HTTP v1 (app/layanan/fcm.py). Kunci service account hanya ada di server, tidak di repositori.
+    FCM_MODE = os.environ.get('FCM_MODE', 'otomatis')
+    FCM_KREDENSIAL = os.environ.get('FCM_KREDENSIAL') or os.path.join(INSTANCE, 'firebase-service-account.json')
+    # True: FCM dikirim di utas permintaan (pengujian); False: di utas terpisah agar API tidak menunggu Google.
+    FCM_SINKRON = False
+    # Batas tiket dan pesan obrolan.
+    PESAN_MAKS = 2000

@@ -77,16 +77,15 @@ def test_daftar_detail_dan_tindak_lanjut(klien):
 def test_admin_kelola_pengguna(klien):
     h = token(klien, 'admin')
     assert klien.post('/api/admin/pengguna', headers=h,
-                      json={'nama': 'A', 'username': 'x', 'peran': 'petugas', 'kata_sandi': '12345678'}).status_code == 400
+                      json={'nama': 'A', 'username': 'x', 'peran': 'petugas', 'email': 'x@contoh.test'}).status_code == 400
     r = klien.post('/api/admin/pengguna', headers=h,
-                   json={'nama': 'Siti', 'username': 'siti', 'peran': 'petugas', 'kata_sandi': '12345678'})
-    assert r.status_code == 201
+                   json={'nama': 'Siti', 'username': 'siti', 'peran': 'petugas', 'email': 'siti@contoh.test'})
+    assert r.status_code == 201 and r.get_json()['menunggu_aktivasi'] is True
     baru = r.get_json()['id_pengguna']
     assert klien.post('/api/admin/pengguna', headers=h,
                       json={'nama': 'Siti', 'username': 'siti', 'peran': 'petugas',
-                            'kata_sandi': '12345678'}).status_code == 409
+                            'email': 'siti2@contoh.test'}).status_code == 409
     assert klien.put('/api/admin/pengguna/%d' % baru, headers=h, json={'status_aktif': False}).status_code == 200
-    assert klien.post('/api/auth/masuk', json={'username': 'siti', 'kata_sandi': '12345678'}).status_code == 403
 
 
 def test_token_akun_yang_dinonaktifkan_langsung_ditolak(klien):
@@ -211,24 +210,19 @@ def test_kueri_baca_saja_menolak_kata_tulis():
     periksa_baca_saja(kueri_profil('ab' * 16, '2026-11-01'))
 
 
-def test_akun_baru_ditautkan_ke_pegawai_silakes_dan_reset_sandi(klien):
+def test_akun_baru_ditautkan_ke_pegawai_silakes(klien):
     ha = token(klien, 'admin')
-    data = {'nama': 'Pegawai Lab', 'username': 'pegawai', 'peran': 'petugas', 'kata_sandi': 'sandi-awal-1',
+    data = {'nama': 'Pegawai Lab', 'username': 'pegawai', 'peran': 'petugas', 'email': 'pegawai@contoh.test',
             'akun_silakes': 'Pegawai@Lab'}
     # username SiLAKES yang tidak ada ditolak dan akun tidak dibuat
     r = klien.post('/api/admin/pengguna', json={**data, 'akun_silakes': 'tidakada@lab'}, headers=ha)
     assert r.status_code == 400 and 'tidak ditemukan' in r.get_json()['galat']
-    assert all(p['username'] != 'pegawai' for p in klien.get('/api/admin/pengguna', headers=ha).get_json())
+    assert all(p['username'] != 'pegawai' for p in klien.get('/api/admin/pengguna', headers=ha).get_json()['data'])
     r = klien.post('/api/admin/pengguna', json=data, headers=ha)
     assert r.status_code == 201, r.get_json()
     p = r.get_json()
     assert p['akun_silakes'] == 'pegawai@lab' and p['ada_foto'] is True
     assert klien.get('/api/pengguna/%d/foto' % p['id_pengguna'], headers=ha).data.endswith(b'foto-pegawai')
-    # reset kata sandi oleh admin: kata sandi lama tidak berlaku lagi
-    r = klien.put('/api/admin/pengguna/%d' % p['id_pengguna'], json={'kata_sandi': 'sandi-baru-22'}, headers=ha)
-    assert r.status_code == 200
-    assert klien.post('/api/auth/masuk', json={'username': 'pegawai', 'kata_sandi': 'sandi-awal-1'}).status_code == 401
-    assert klien.post('/api/auth/masuk', json={'username': 'pegawai', 'kata_sandi': 'sandi-baru-22'}).status_code == 200
 
 
 def test_foto_akun_hanya_untuk_pemilik_dan_admin(app, klien, tmp_path):

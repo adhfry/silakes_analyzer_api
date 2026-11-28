@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from ..ekstensi import db
 from ..models import FITUR, PANEL, HasilDeteksi, KontribusiFitur, LogSinkronisasi, ModelDeteksi, ProfilHasil
 from . import model_deteksi, rujukan
+from .petunjuk import petunjuk_pola
 from .sumber_silakes import ID_PEMERIKSAAN, GalatSumber
 
 _ANGKA = re.compile(r'^\d+([.,]\d+)?$')
@@ -47,7 +48,13 @@ def siapkan_baris(b):
         return None, 'panel_tidak_lengkap'
     return {'id_surat_silakes': int(b['id_surat_silakes']), 'kode_pasien': b['kode_pasien'],
             'tanggal_periksa': date.fromisoformat(b['tanggal_periksa']), 'jenis_kelamin': b['jenis_kelamin'],
-            'umur': umur, **nilai}, None
+            'umur': umur, **nilai, 'nama_pasien': nama_pasien(b.get('nama_pasien'))}, None
+
+
+def nama_pasien(nama):
+    """Nama pasien apa adanya dari SiLAKES, dirapikan spasinya; kosong atau NULL menjadi None."""
+    nama = ' '.join((nama or '').split())
+    return nama[:255] if nama and nama != 'NULL' else None
 
 
 def simpan_master(sumber, path):
@@ -111,6 +118,11 @@ def jalankan(sumber, pengguna, folder_model, sejak, berkas_master=None):
                     nilai = (1 if p[f] == 'L' else 0) if f == 'jenis_kelamin' else p[f]
                     hd.kontribusi.append(KontribusiFitur(nama_fitur=f, nilai_fitur=nilai,
                                                          nilai_shap=round(float(sh[i]), 4), peringkat=peringkat))
+                if status == 'perlu_ditinjau':
+                    # Nilai dibulatkan sama seperti kolom tabel, sehingga pola sama dengan yang tampil di detail.
+                    hd.pola_anomali = petunjuk_pola([
+                        {'nama_fitur': k.nama_fitur, 'nilai_fitur': round(float(k.nilai_fitur), 2),
+                         'nilai_shap': k.nilai_shap} for k in hd.kontribusi])['pola']
                 db.session.add(hd)
 
         if berkas_master:

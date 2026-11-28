@@ -90,7 +90,12 @@ def test_lupa_sandi_alur_lengkap(app, klien, jam):
     kode = kode_terakhir(app)
 
     r = verifikasi(klien, d['token_permintaan'], kode_salah(kode))
-    assert r.status_code == 400 and r.get_json()['sisa_percobaan'] == 4
+    assert r.status_code == 400 and r.get_json()['sisa_percobaan'] == 4 and r.get_json()['coba_lagi_dalam'] == 10
+    # selama jeda, kode benar pun belum diperiksa
+    r = verifikasi(klien, d['token_permintaan'], kode)
+    assert r.status_code == 429 and r.get_json()['coba_lagi_dalam'] == 10
+    assert status(klien, d['token_permintaan'])['coba_lagi_dalam'] == 10    # halaman dibuka ulang: jeda sama
+    jam.maju(10)
     assert verifikasi(klien, d['token_permintaan'], '12a').status_code == 400
     r = verifikasi(klien, d['token_permintaan'], kode)
     assert r.status_code == 200
@@ -131,9 +136,13 @@ def test_kode_hangus_setelah_lima_kali_salah(app, klien, jam):
     tok = minta(klien, 'petugas').get_json()['token_permintaan']
     kode = kode_terakhir(app)
     kode_tebakan = kode_salah(kode)
-    for sisa in (4, 3, 2, 1):
+    for sisa, jeda in ((4, 10), (3, 30), (2, 60), (1, 120)):
         r = verifikasi(klien, tok, kode_tebakan)
         assert r.status_code == 400 and r.get_json()['sisa_percobaan'] == sisa
+        assert r.get_json()['coba_lagi_dalam'] == jeda                      # jeda bertingkat
+        jam.maju(jeda - 1)
+        assert verifikasi(klien, tok, kode_tebakan).status_code == 429     # belum boleh, tidak dihitung salah
+        jam.maju(1)
     r = verifikasi(klien, tok, kode_tebakan)
     assert r.status_code == 410 and r.get_json()['sisa_percobaan'] == 0
     assert verifikasi(klien, tok, kode).status_code == 410     # kode benar pun tidak berlaku lagi
@@ -276,6 +285,8 @@ def test_ubah_sandi_dengan_otp(app, klien, jam):
     h_admin = token(klien, 'admin')
     assert konfirmasi(kode, h_admin).status_code == 404        # permintaan milik akun lain
     assert konfirmasi(kode_salah(kode)).status_code == 400
+    assert konfirmasi(kode).status_code == 429                      # jeda juga berlaku pada ubah kata sandi
+    jam.maju(10)
     r = konfirmasi(kode)
     assert r.status_code == 200
     h_baru = {'Authorization': 'Bearer ' + r.get_json()['token']}
@@ -340,11 +351,12 @@ def test_migrasi_menambah_kolom_tanpa_mengubah_data(tmp_path):
     with app_lama.app_context():
         pesan = []
         migrasi(pesan.append)
-        assert len(pesan) == 7
+        assert len(pesan) == 10
         migrasi(pesan.append)                                 # dijalankan ulang tidak menambah apa pun
-        assert len(pesan) == 7
+        assert len(pesan) == 10
         p = db.session.get(Pengguna, 1)
         assert (p.username, p.kata_sandi, p.versi_token, p.email, p.dihapus_pada) == ('lama', 'hash', 0, None, None)
+        assert p.menunggu_aktivasi is False                   # akun lama tidak perlu aktivasi
         assert {'permintaan_otp', 'log_keamanan'} <= set(sa_inspect(db.engine).get_table_names())
         p.email = 'a@b.test'
         db.session.add(Pengguna(nama='Dua', username='dua', kata_sandi='x', peran='petugas', email='a@b.test'))

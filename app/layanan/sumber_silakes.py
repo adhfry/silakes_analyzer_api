@@ -3,8 +3,9 @@
 SumberSsh membaca SiLAKES produksi melalui SSH dengan sesi `SET SESSION TRANSACTION READ ONLY`, sehingga
 server basis data sendiri yang menolak setiap perintah tulis. Kueri juga diperiksa sebelum dikirim.
 Yang diambil hanya nomor surat, kode pasien yang disamarkan (SHA-256 dengan garam rahasia), tanggal,
-jenis kelamin, umur, dan teks hasil enam parameter panel. Nama, NIK, alamat, telepon, dan tanggal lahir
-tidak pernah diambil.
+jenis kelamin, umur, teks hasil enam parameter panel, dan nama pasien. Nama hanya ditampilkan di dashboard
+analitik dan laporan PDF, tidak menjadi fitur model. NIK, alamat, telepon, dan tanggal lahir tidak pernah diambil
+(umur dihitung di server basis data).
 
 Satuan dan nilai rujukan dibaca dari tabel pemeriksaans dan reference_ranges, juga dengan akses baca saja.
 Foto dan email akun pengguna prototipe dibaca dari data pegawai SiLAKES (kolom users.foto beserta berkasnya dan
@@ -23,7 +24,9 @@ from .rujukan import KUNCI as KUNCI_RUJUKAN
 
 # ID pemeriksaan SiLAKES untuk enam parameter panel (tabel pemeriksaans).
 ID_PEMERIKSAAN = {'kolesterol_total': 22, 'hdl': 23, 'ldl': 24, 'trigliserida': 25, 'urea': 28, 'kreatinin': 29}
-KOLOM = ['id_surat_silakes', 'kode_pasien', 'tanggal_periksa', 'jenis_kelamin', 'umur'] + list(ID_PEMERIKSAAN)
+# nama_pasien diletakkan terakhir: hanya dipakai dashboard dan laporan PDF, tidak menjadi fitur model.
+KOLOM = (['id_surat_silakes', 'kode_pasien', 'tanggal_periksa', 'jenis_kelamin', 'umur'] + list(ID_PEMERIKSAAN)
+         + ['nama_pasien'])
 
 _KATA_TULIS = re.compile(r'(?i)\b(insert|update|delete|drop|alter|create|truncate|replace|grant|into\s+outfile|'
                          r'into\s+dumpfile)\b')
@@ -60,7 +63,8 @@ SELECT
   DATE(s.tanggal) AS tanggal_periksa,
   pt.gender AS jenis_kelamin,
   TIMESTAMPDIFF(YEAR, pt.tgl_lahir, s.tanggal) AS umur,
-  {kolom}
+  {kolom},
+  pt.name AS nama_pasien
 FROM surat_hasil_labs s
 JOIN patients pt ON pt.id = s.patient_id
 LEFT JOIN hasil_labs h ON h.surat_hasil_lab_id = s.id
@@ -68,6 +72,17 @@ WHERE s.tanggal >= '{sejak}' AND s.status = 'completed' AND s.status_konfirmasi 
 GROUP BY s.id, s.tanggal, pt.id, pt.merged_into_id, pt.gender, pt.tgl_lahir
 ORDER BY s.id;
 """
+
+
+def kueri_nama_pasien(id_surat):
+    """Nama pasien untuk surat hasil yang sudah tersinkron sebelum nama ikut dibaca (dipakai `flask segarkan-nama`).
+    Hanya kolom id surat dan nama yang dibaca; NIK, telepon, dan alamat tidak."""
+    daftar = [int(i) for i in id_surat]
+    if not daftar:
+        raise GalatSumber('Daftar surat kosong.')
+    return ('SELECT s.id AS id_surat_silakes, pt.name AS nama_pasien FROM surat_hasil_labs s '
+            'JOIN patients pt ON pt.id = s.patient_id WHERE s.id IN (%s) ORDER BY s.id;'
+            % ','.join(str(i) for i in daftar))
 
 
 def kueri_master():
@@ -146,21 +161,26 @@ class SumberSsh:
     def ambil_profil(self, sejak, berubah_sejak=None):
         return self._jalankan(kueri_profil(self.garam, sejak, berubah_sejak))
 
+    def ambil_nama_pasien(self, id_surat):
+        return {int(b['id_surat_silakes']): b.get('nama_pasien') for b in self._jalankan(kueri_nama_pasien(id_surat))}
+
     def ambil_master(self):
         return self._jalankan(kueri_master())
 
     def ambil_rujukan(self):
         return self._jalankan(kueri_rujukan())
 
-    def ambil_pegawai(self, akun):
+    def ambil_pegawai(self, akun, dengan_foto=True):
         """Email dan foto pegawai aktif: {'email': str atau None, 'foto': (isi berkas, ekstensi) atau None}.
-        Berkas foto dibaca dari penyimpanan publik SiLAKES dengan `cat` (baca saja)."""
+        Berkas foto dibaca dari penyimpanan publik SiLAKES dengan `cat` (baca saja). `dengan_foto=False` dipakai
+        saat form akun hanya mencari email, sehingga berkas foto tidak ikut dibaca."""
         baris = self._jalankan(kueri_pegawai(akun))
         if not baris:
             raise _tidak_ditemukan(akun)
         jalur = baris[0].get('foto') or ''
+        ada_foto = bool(_JALUR_FOTO.fullmatch(jalur))
         return {'email': email_valid(baris[0].get('email')),
-                'foto': self._baca_foto(jalur) if _JALUR_FOTO.fullmatch(jalur) else None}
+                'foto': self._baca_foto(jalur) if ada_foto and dengan_foto else None, 'ada_foto': ada_foto}
 
     def _baca_foto(self, jalur):
         lengkap = self.berkas_env.rsplit('/', 1)[0] + '/storage/app/public/' + jalur
@@ -177,7 +197,7 @@ class SumberBerkas:
     def __init__(self, path, folder_foto=None):
         self.path, self.folder_foto = path, folder_foto
 
-    def ambil_pegawai(self, akun):
+    def ambil_pegawai(self, akun, dengan_foto=True):
         """Pengganti data pegawai untuk pengujian: foto <folder_foto>/<username SiLAKES>.jpg dan email dari
         <folder_foto>/pegawai.json ({username SiLAKES: email}). Pegawai ada bila salah satunya ada."""
         if not _AKUN_SILAKES.fullmatch(akun or ''):
@@ -195,12 +215,18 @@ class SumberBerkas:
                 foto = (f.read(), 'jpg')
         if foto is None and email is None:
             raise _tidak_ditemukan(akun)
-        return {'email': email_valid(email), 'foto': foto}
+        return {'email': email_valid(email), 'foto': foto, 'ada_foto': foto is not None}
 
     def ambil_profil(self, sejak, berubah_sejak=None):
         # Berkas uji tidak memiliki kolom waktu perubahan; seluruh baris sejak tanggal awal dibaca.
         with open(self.path, encoding='utf-8', newline='') as f:
             return [b for b in csv.DictReader(f, delimiter='\t') if b['tanggal_periksa'] >= sejak]
+
+    def ambil_nama_pasien(self, id_surat):
+        dicari = {int(i) for i in id_surat}
+        with open(self.path, encoding='utf-8', newline='') as f:
+            return {int(b['id_surat_silakes']): b.get('nama_pasien') for b in csv.DictReader(f, delimiter='\t')
+                    if int(b['id_surat_silakes']) in dicari}
 
     def ambil_master(self):
         return []

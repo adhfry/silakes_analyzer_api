@@ -55,7 +55,10 @@ def app(tmp_path):
                       'FOLDER_FOTO': str(tmp_path / 'foto'), 'FOLDER_FOTO_UJI': str(tmp_path / 'foto_silakes'),
                       'FOLDER_MODEL': str(folder_model), 'BERKAS_MASTER': str(tmp_path / 'master.json'),
                       'SUMBER_SINKRON': 'berkas', 'BERKAS_SINKRON': str(berkas), 'SINKRON_SEJAK': '2026-11-01',
-                      'EMAIL_MODE': 'berkas', 'FOLDER_KOTAK_SURAT': str(tmp_path / 'kotak_surat')})
+                      'EMAIL_MODE': 'berkas', 'FOLDER_KOTAK_SURAT': str(tmp_path / 'kotak_surat'),
+                      # FCM tidak pernah menghubungi Google saat pengujian, walaupun kunci asli ada di instance/.
+                      'FCM_MODE': 'tiruan', 'FCM_SINKRON': True,
+                      'FCM_KREDENSIAL': str(tmp_path / 'tidak-ada.json')})
     with app.app_context():
         db.create_all()
         sandi = generate_password_hash(KATA_SANDI)

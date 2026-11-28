@@ -20,7 +20,7 @@ Langkah-langkah di atas:
 
 - `impor-model` menyalin `penelitian/hasil/<skenario>/model.json` dari skenario yang tercatat sebagai `skenario_model_akhir` (S2, 80:10:10), lalu menjadikannya model aktif dengan ambang 0,50.
 - Pada saat pertama kali layanan dijalankan, kunci JWT dan garam kode pasien dibuat acak. Keduanya disimpan di `instance/rahasia.json`. Berkas ini jangan dibagikan. Bila garam berubah, kode pasien yang baru tidak akan cocok dengan kode lama.
-- `buat-admin` membuat admin pertama, karena belum ada admin yang dapat membuatnya dari aplikasi. `foto-silakes` menautkan akun itu ke data pegawai SiLAKES dan menyalin foto serta emailnya (baca saja). Akun berikutnya dibuat admin dari aplikasi: form tambah akun memiliki isian *username* pegawai SiLAKES, dan layanan mengambil foto serta emailnya saat akun disimpan. `segarkan-pegawai` membaca ulang foto dan email semua akun tertaut; email yang sudah ada tidak ditimpa.
+- `buat-admin` membuat admin pertama, karena belum ada admin yang dapat membuatnya dari aplikasi. `foto-silakes` menautkan akun itu ke data pegawai SiLAKES dan menyalin foto serta emailnya (baca saja). Akun berikutnya dibuat admin dari aplikasi: form tambah akun memiliki isian *username* pegawai SiLAKES, dan layanan mengambil foto serta emailnya saat akun disimpan. `segarkan-pegawai` membaca ulang foto dan email semua akun tertaut; email yang sudah ada tidak ditimpa, begitu pula foto yang diunggah atau dihapus sendiri oleh pengguna (`pengguna.foto_sumber` bernilai `unggah` atau `dihapus`).
 - `init-db` aman dijalankan ulang pada basis data lama. Tabel yang belum ada dibuat, dan kolom baru pada `KOLOM_TAMBAHAN` (`app/__init__.py`) ditambahkan bila belum ada. Kolom lama tidak pernah diubah atau dihapus.
 - Aplikasi Android menerima alamat layanan saat dibangun (`--dart-define=API_URL=...`). Emulator memakai `http://10.0.2.2:5000`, yaitu alamat laptop dari dalam emulator.
 
@@ -43,7 +43,8 @@ Bukti kedua lapis ada di `bukti_pengujian/bukti_akses_baca_saja.txt`.
 Data yang diambil hanya:
 
 - nomor surat;
-- kode pasien hasil SHA-256 dengan garam (nama, NIK, alamat, telepon, dan tanggal lahir tidak dibaca);
+- kode pasien hasil SHA-256 dengan garam (NIK, alamat, telepon, dan tanggal lahir tidak dibaca);
+- nama pasien (`patients.name`), sejak T11 dan sesuai keputusan penulis, hanya untuk dashboard analitik dan laporan PDF; nama tidak menjadi fitur model;
 - tanggal;
 - jenis kelamin;
 - umur;
@@ -62,10 +63,12 @@ Kolom Rujukan dan Ket pada detail hasil dihitung dengan aturan yang sama seperti
 
 ## Email OTP
 
-Kode OTP dipakai untuk lupa kata sandi dan ubah kata sandi. Aturannya (`app/layanan/otp.py`):
+Kode OTP dipakai untuk lupa kata sandi, ubah kata sandi, dan undangan akun baru. Aturannya (`app/layanan/otp.py`):
 
 - kode 6 angka dari `secrets`, disimpan sebagai HMAC, berlaku 10 menit, dan sekali pakai;
 - paling banyak 5 kali salah, setelah itu kode hangus;
+- setelah kode salah, kode berikutnya baru diperiksa setelah jeda 10, 30, 60, 120 detik, lalu 5 menit (`OTP_JEDA_SALAH`); percobaan selama jeda dijawab 429 dengan `coba_lagi_dalam` dan tidak dihitung salah;
+- kode undangan (tujuan `aktivasi`) berlaku 72 jam, hangus setelah salah 10 kali, dan tidak dihitung dalam batas per alamat IP; setelah kodenya benar, pengguna punya 60 menit untuk membuat kata sandi;
 - jeda kirim ulang 60, 120, lalu 300 detik;
 - paling banyak 5 permintaan per akun per jam (username dan email dihitung satu akun) dan 20 per alamat IP per jam;
 - respons lupa kata sandi sama untuk akun yang ada dan yang tidak ada;
@@ -97,14 +100,37 @@ Bila `SMTP_HOST` kosong, layanan memakai akun email SiLAKES. Kunci `MAIL_MAILER`
 | POST | `/api/akun/ubah-sandi` | semua | `{kata_sandi_saat_ini, kata_sandi_baru, konfirmasi_kata_sandi}` → kode dikirim ke email akun |
 | POST | `/api/akun/ubah-sandi/kirim-ulang` | semua | `{token_permintaan}` |
 | POST | `/api/akun/ubah-sandi/konfirmasi` | semua | `{token_permintaan, kode}` → `{token, pengguna}`; token baru untuk perangkat ini |
+| PUT | `/api/akun/profil` | semua | `{nama}` (1 sampai 100 karakter, spasi dirapikan) → `{pesan, pengguna}`; dicatat `profil_diubah` |
+| POST | `/api/akun/email` | semua | `{email, kata_sandi_saat_ini}` → 202, kode OTP tujuan `ubah_email` dikirim ke email baru; email yang sama ditolak 400, email milik akun lain 409. Email baru disimpan di `permintaan_otp.email_tertunda` sampai kode benar |
+| POST | `/api/akun/email/kirim-ulang` | semua | `{token_permintaan}` |
+| POST | `/api/akun/email/konfirmasi` | semua | `{token_permintaan, kode}` → `{pesan, pengguna}`; email dan `email_terverifikasi_pada` diganti, dicatat `email_diubah`, notifikasi keamanan akun dibuat; 409 bila email dipakai akun lain sementara itu |
 | GET | `/api/ringkasan` | semua | jumlah per status, jumlah sudah ditindaklanjuti, tiga profil perlu ditinjau terbaru, sinkronisasi terakhir |
 | GET | `/api/deteksi?status=&cari=&halaman=` | semua | daftar diurutkan dari peluang tertinggi, `jumlah_status` untuk cip saringan, `rentang_tanggal` |
 | GET | `/api/deteksi/<id>` | semua | profil; panel dengan satuan, rujukan, dan keterangan; peluang; ambang; delapan kontribusi SHAP; nilai dasar; keluaran log-odds; riwayat tindak lanjut |
 | POST | `/api/deteksi/<id>/tindak-lanjut` | petugas | `{keputusan, catatan}`, keputusan salah satu dari `hasil_sesuai`, `verifikasi_identitas_spesimen`, `pemeriksaan_ulang` |
 | GET | `/api/admin/ringkasan` | admin | model aktif, ambang, sinkronisasi terakhir beserta jumlah perlu ditinjau dan tidak ada indikasi |
-| GET, POST | `/api/admin/pengguna` | admin | daftar dan tambah akun; `akun_silakes` opsional menautkan akun ke pegawai SiLAKES dan mengambil foto serta emailnya (400 bila pegawai tidak ditemukan atau emailnya sudah dipakai akun lain); `email` yang diisi admin didahulukan |
-| PUT | `/api/admin/pengguna/<id>` | admin | ubah nama, username, email, peran, status aktif, tautan pegawai SiLAKES, dan reset kata sandi (`kata_sandi` baru). Email kosong pada akun tertaut diisi dari SiLAKES. Admin tidak dapat menonaktifkan atau menurunkan peran akunnya sendiri. |
-| GET | `/api/pengguna/<id>/foto` | semua | foto akun; petugas hanya fotonya sendiri, admin semua akun |
+| POST | `/api/auth/aktivasi/verifikasi` | umum | `{username, kode}` dari email undangan → `{token_atur, berlaku_dalam, nama}`; username yang tidak ada dan akun yang sudah aktif dijawab sama (410) |
+| POST | `/api/auth/aktivasi/atur` | umum | `{token_atur, kata_sandi_baru, konfirmasi_kata_sandi}`; akun aktif dan email ditandai terverifikasi |
+| GET | `/api/admin/pengguna?peran=&q=&halaman=&per_halaman=` | admin | filter peran (`admin`, `petugas`, kosong untuk semua), pencarian nama atau username, paginasi di server (10 per halaman, paling banyak 50) → `{data, halaman, total, total_halaman, jumlah_peran}`; akun arsip tidak ikut |
+| GET | `/api/admin/pengguna/unduh?format=xlsx\|pdf&peran=&q=` | admin | seluruh akun yang cocok dengan filter sebagai Excel atau PDF (`app/layanan/ekspor.py`); kata sandi tidak pernah ikut, dan teks berawalan `=` disimpan sebagai teks, bukan rumus |
+| GET | `/api/admin/pegawai-silakes?akun=` | admin | email pegawai SiLAKES (baca saja, tanpa membaca berkas foto) untuk mengisi otomatis isian Email di form akun |
+| POST | `/api/admin/pengguna` | admin | akun baru tanpa kata sandi: kata sandi acak yang tidak diketahui siapa pun, lalu email undangan berisi username dan kode aktivasi. Email wajib, atau diambil dari pegawai SiLAKES bila `akun_silakes` diisi. Isian `kata_sandi` ditolak. Akun tetap dibuat bila email gagal, dengan `undangan.terkirim=false` |
+| PUT | `/api/admin/pengguna/<id>` | admin | ubah nama, username, email, peran, status aktif, dan tautan pegawai SiLAKES. Isian `kata_sandi` ditolak, email tidak boleh kosong, dan email yang terverifikasi saat aktivasi tidak dapat diubah. Mengganti email membatalkan kode yang sudah terkirim ke email lama. Admin tidak dapat menonaktifkan atau menurunkan peran akunnya sendiri. |
+| POST | `/api/admin/pengguna/<id>/undangan` | admin | kirim ulang undangan untuk akun yang belum diaktifkan, dengan jeda kirim ulang yang sama seperti OTP |
+| DELETE | `/api/admin/pengguna/<id>` | admin | `{alasan}` 5 sampai 500 karakter. Akun diarsipkan (`dihapus_pada`, `dihapus_oleh`, `alasan_hapus`), token dan kode OTP-nya tidak berlaku, riwayat tindak lanjut tetap utuh. Admin tidak dapat menghapus dirinya sendiri atau admin aktif terakhir. |
+| POST, DELETE | `/api/admin/pengguna/<id>/foto` | admin | unggah atau hapus foto akun lain, aturan sama dengan `/api/akun/foto` |
+| GET | `/api/dashboard?dari=&sampai=&pola=&status=&keputusan=&petugas=&satuan=&halaman=` | semua | dashboard analitik (`app/layanan/dashboard.py`): `ringkasan` (diperiksa, kejadian, perlu ditinjau per pola, sudah dan belum ditindaklanjuti per keputusan terakhir), `tren` per hari, minggu (mulai Senin), atau bulan dengan periode kosong tetap 0, `riwayat` berhalaman (20) berisi nama pasien, dan `pilihan` filter. Tanpa tanggal: 30 hari yang berakhir pada tanggal pemeriksaan terbaru. `diperiksa` hanya mengikuti rentang tanggal; angka tindak lanjut hanya menghitung profil perlu ditinjau |
+| GET | `/api/dashboard/unduh` | semua | laporan PDF seluruh kejadian sesuai filter yang sama: tanggal periksa dan deteksi, nomor surat, nama dan kode pasien, pola dan peluang, keputusan, petugas, dan waktunya, beserta kotak ringkasan |
+| GET, POST | `/api/tiket?status=&halaman=` | semua; POST hanya petugas | layanan pelanggan (`app/api_tiket.py`): petugas melihat tiketnya sendiri dan membuat tiket `{kategori: saran, kritik, bug, lainnya; judul 3 sampai 100 karakter; isi}`; admin melihat semua tiket. Daftar berisi `jumlah_status`, pratinjau pesan terakhir, dan `belum_dibaca` |
+| GET | `/api/tiket/<id>` | pembuat dan admin | tiket dan pesannya; pesan dari pihak lain ditandai dilihat (`dilihat_pada`) dan notifikasi tiket itu ikut terbaca |
+| POST | `/api/tiket/<id>/pesan` | pembuat dan admin | `{isi}` paling banyak 2000 karakter; balasan pertama admin mengubah status Baru menjadi Diproses; tiket Selesai menolak pesan (409) |
+| PUT, DELETE | `/api/tiket/<id>/pesan/<id_pesan>` | pengirim | ubah atau tarik pesan sendiri selama belum dilihat penerima (UPDATE bersyarat); pesan yang ditarik dikosongkan dan notifikasinya yang belum dibaca dihapus |
+| PUT | `/api/tiket/<id>/status` | admin | `{status: baru, diproses, selesai}`; pembuat diberi tahu |
+| GET, POST | `/api/notifikasi`, `/api/notifikasi/jumlah`, `/api/notifikasi/<id>/baca`, `/api/notifikasi/baca-semua` | semua | lonceng: kelompok `tindakan` (tiket baru dan pesan petugas bagi admin, profil baru yang perlu ditinjau bagi petugas) dan `informasi` (balasan dan status tiket, keamanan akun, akun undangan aktif). `jumlah` juga memuat `tiket_aktif`, yaitu jumlah tiket milik pengguna yang berstatus `diproses` (titik merah pada tombol Butuh Bantuan?) |
+| POST, DELETE | `/api/perangkat` | semua | `{token}` token FCM perangkat; satu token hanya milik akun yang terakhir masuk di ponsel itu |
+| WebSocket | `/api/ws` | semua | header `Authorization: Bearer <token>`; layanan mengirim peristiwa kecil (`pesan_baru`, `pesan_diubah`, `pesan_ditarik`, `pesan_dilihat`, `status_tiket`, `tiket`, `notifikasi`) tanpa isi pesan, lalu aplikasi mengambil data lewat REST. Pengguna yang tidak terhubung dikirimi notifikasi FCM HTTP v1 (`app/layanan/fcm.py`) |
+| GET | `/api/pengguna/<id>/foto` | semua | foto akun; petugas hanya fotonya sendiri, admin semua akun. Aplikasi menambahkan `?v=<foto_versi>` agar foto baru tidak tertutup cache |
+| POST, DELETE | `/api/akun/foto` | semua | unggah (multipart, isian `foto`) atau hapus foto akun sendiri. JPG atau PNG, paling besar 2 MB; diputar sesuai EXIF, diperkecil ke 512 piksel, disimpan ulang sebagai JPEG tanpa metadata (`app/layanan/foto.py`) |
 | GET, PUT | `/api/admin/ambang` | admin | ambang model aktif, 0 sampai 1 |
 | POST | `/api/admin/sinkronisasi` | admin | menjalankan sinkronisasi dan deteksi, mengembalikan ringkasan hasil |
 
@@ -135,6 +161,10 @@ git pull
 .venv/bin/pip install -r requirements.txt     # bila requirements berubah
 sudo -u www-data env SILAKES_SSH_HOST=lokal .venv/bin/flask --app wsgi.py init-db   # bila tabel berubah
 sudo -u www-data env SILAKES_SSH_HOST=lokal .venv/bin/flask --app wsgi.py segarkan-pegawai   # foto dan email pegawai
+sudo -u www-data env SILAKES_SSH_HOST=lokal .venv/bin/flask --app wsgi.py segarkan-nama-pasien   # nama pasien profil lama (baca saja)
+# FCM (sekali saja): salin kunci service account ke instance/firebase-service-account.json, pemilik www-data, izin 600.
+# WebSocket: pasang ulang konfigurasi nginx (deploy/analyzer.silakes.labkesdasumenep.id, blok /api/ws), lalu
+# sudo nginx -t && sudo systemctl reload nginx; supervisor memakai --threads 32 (deploy/silakes-analyzer.conf).
 sudo -u www-data env SILAKES_SSH_HOST=lokal .venv/bin/flask --app wsgi.py cek-email          # akun SMTP dan login
 sudo supervisorctl restart silakes-analyzer
 ```
@@ -165,7 +195,7 @@ Perintah `flask` lain (misalnya `buat-admin`, `impor-model`) dijalankan dengan c
 14. status memakai aturan lebih dari ambang;
 15. nilai dasar SHAP aditif sejak model dimuat;
 16. kueri baca saja menolak kata perintah tulis;
-17. akun baru ditautkan ke pegawai SiLAKES beserta fotonya, username SiLAKES yang tidak ada ditolak, dan reset kata sandi;
+17. akun baru ditautkan ke pegawai SiLAKES beserta fotonya, dan username SiLAKES yang tidak ada ditolak (reset kata sandi oleh admin dihapus pada T10);
 18. foto akun hanya untuk pemilik dan admin, dan kueri foto pegawai hanya membaca kolom foto;
 19. petunjuk pola pengenceran dan tertukar.
 
@@ -189,6 +219,14 @@ Perintah `flask` lain (misalnya `buat-admin`, `impor-model`) dijalankan dengan c
 16. migrasi menambah kolom tanpa mengubah data lama;
 17. dan 18. dua permintaan bersamaan tidak dapat memakai kode atau token atur yang sama.
 
+`tests/test_foto.py` berisi 6 uji foto akun: unggah diperkecil menjadi JPEG tanpa EXIF, ganti foto menghapus berkas lama dan mengubah versi, hapus foto, berkas yang ditolak (bukan gambar, GIF, lebih dari 2 MB, permintaan lebih dari 3 MB, tanpa berkas, tanpa masuk), foto unggahan tidak ditimpa foto SiLAKES, dan foto SiLAKES yang dihapus pengguna tidak diambil kembali.
+
+`tests/test_pengguna.py` berisi 24 uji manajemen pengguna (T10): undangan dan aktivasi lengkap, jawaban aktivasi yang sama untuk username tidak ada dan akun aktif, kode undangan kedaluwarsa 72 jam dan hangus setelah salah 10 kali dengan jeda 10, 30, 60, 120 detik lalu 5 menit, kirim ulang undangan, lupa kata sandi yang juga mengaktifkan akun undangan, email wajib, email undangan gagal, undangan tidak menghabiskan batas IP, admin tidak dapat mengisi kata sandi, arsip dengan alasan beserta riwayat tindak lanjut yang tetap utuh, admin tidak dapat menghapus dirinya sendiri, filter peran dan paginasi (termasuk `%` yang bukan wildcard), unduh Excel aman dari rumus dan unduh PDF, email terverifikasi yang tidak dapat diubah atau ditimpa SiLAKES, pencarian email pegawai SiLAKES, dan foto akun oleh admin. Uji mutasi: 21 kerusakan yang sengaja dibuat pada aturan T10 semuanya tertangkap.
+
+`tests/test_tiket.py` berisi 12 uji layanan pelanggan (T12): pembuatan tiket dan notifikasi admin, petugas hanya melihat tiketnya sendiri, obrolan dua arah dengan status dilihat dan status otomatis, ubah dan tarik pesan sebelum dilihat, status tiket oleh admin, lonceng (kelompok, jumlah, tanda baca, tautan tiket yang persis), notifikasi otomatis (sinkronisasi, kata sandi diubah, akun undangan aktif), peristiwa WebSocket dan FCM hanya bila penerima tidak terhubung, token perangkat, token yang ditolak FCM dihapus, FCM nonaktif tanpa kunci, dan satu uji WebSocket sungguhan lewat server lokal berutas. FCM memakai mode tiruan sehingga uji tidak menghubungi Google. Uji mutasi: 16 dari 17 tertangkap; yang lolos adalah pemeriksaan "sudah dilihat" yang juga dijaga UPDATE bersyarat.
+
+`tests/test_dashboard.py` berisi 12 uji dashboard analitik (T11). Data uji dibuat dengan tanggal, status, pola, dan tindak lanjut yang diketahui, lalu angka dashboard dibandingkan dengan kueri SQL langsung: ringkasan per pola dan per keputusan terakhir, setiap filter (pola, status, keputusan termasuk belum, petugas), tren harian, mingguan, dan bulanan beserta batas periode, rentang bawaan 30 hari, filter tidak valid, riwayat berurutan dan berhalaman dengan nama pasien, PDF sesuai filter dan isinya (nama pasien, keputusan, petugas; nama yang belum dibaca ditulis tanda strip), sinkronisasi yang menyimpan nama pasien dan pola yang sama dengan halaman detail, migrasi yang mengisi pola hasil lama, `segarkan-nama-pasien`, dan kueri nama pasien yang hanya membaca. Uji mutasi: 15 dari 15 kerusakan yang sengaja dibuat pada logika dashboard tertangkap.
+
 `tests/test_email.py` berisi 8 uji email akun. Server SMTP diganti tiruan, sehingga tidak ada email sungguhan yang dikirim:
 
 1. kueri pegawai hanya membaca foto dan email;
@@ -200,4 +238,4 @@ Perintah `flask` lain (misalnya `buat-admin`, `impor-model`) dijalankan dengan c
 7. `cek-email` tidak menampilkan kata sandi;
 8. `cek-email` melaporkan login yang gagal.
 
-Log terakhir: `bukti_pengujian/log_pytest_layanan.txt` (18 lulus). Pengujian black box di emulator dijelaskan pada `sistem/mobile/README.md`.
+Log terakhir: `bukti_pengujian/log_pytest_layanan.txt` (103 lulus, 28 November 2026). Pengujian black box di emulator dijelaskan pada `sistem/mobile/README.md`.

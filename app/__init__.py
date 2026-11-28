@@ -11,7 +11,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash
 
 from .config import Config
-from .ekstensi import db
+from .ekstensi import db, sock
 
 
 def create_app(konfigurasi=None):
@@ -26,10 +26,17 @@ def create_app(konfigurasi=None):
         n = app.config['PROXY_TERPERCAYA']
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
 
-    from . import api, api_admin, api_akun
+    from . import api, api_admin, api_akun, api_dashboard, api_tiket
     app.register_blueprint(api.bp)
     app.register_blueprint(api_admin.bp)
     app.register_blueprint(api_akun.bp)
+    app.register_blueprint(api_dashboard.bp)
+    app.register_blueprint(api_tiket.bp)
+    sock.init_app(app)
+
+    @app.errorhandler(413)
+    def terlalu_besar(e):
+        return jsonify({'galat': 'Ukuran berkas terlalu besar. Foto paling besar 2 MB.'}), 413
 
     @app.errorhandler(HTTPException)
     def galat_http(e):
@@ -49,10 +56,30 @@ def create_app(konfigurasi=None):
 KOLOM_TAMBAHAN = {
     'pengguna': [('akun_silakes', 'VARCHAR(60)'), ('foto', 'VARCHAR(100)'), ('email', 'VARCHAR(120)'),
                  ('versi_token', 'INTEGER NOT NULL DEFAULT 0'), ('dihapus_pada', 'DATETIME'),
-                 ('dihapus_oleh', 'INTEGER REFERENCES pengguna (id_pengguna)'), ('alasan_hapus', 'TEXT')],
+                 ('dihapus_oleh', 'INTEGER REFERENCES pengguna (id_pengguna)'), ('alasan_hapus', 'TEXT'),
+                 ('foto_sumber', 'VARCHAR(10)'), ('menunggu_aktivasi', 'BOOLEAN NOT NULL DEFAULT 0'),
+                 ('email_terverifikasi_pada', 'DATETIME')],
+    'permintaan_otp': [('coba_lagi_pada', 'DATETIME'), ('email_tertunda', 'VARCHAR(120)')],
+    'profil_hasil': [('nama_pasien', 'VARCHAR(255)')],
+    'hasil_deteksi': [('pola_anomali', 'VARCHAR(15)')],
 }
 # SQLite tidak dapat menambah kolom UNIQUE lewat ALTER TABLE, sehingga keunikan email dijaga indeks.
-INDEKS_TAMBAHAN = ['CREATE UNIQUE INDEX IF NOT EXISTS ux_pengguna_email ON pengguna (email)']
+INDEKS_TAMBAHAN = ['CREATE UNIQUE INDEX IF NOT EXISTS ux_pengguna_email ON pengguna (email)',
+                   'CREATE INDEX IF NOT EXISTS ix_hasil_deteksi_pola_anomali ON hasil_deteksi (pola_anomali)']
+
+
+def isi_pola_lama(echo=print):
+    """Hasil deteksi perlu ditinjau dari sinkronisasi sebelum T11 belum menyimpan pola. Pola dihitung dari nilai
+    SHAP yang sudah tersimpan, dengan aturan yang sama seperti halaman detail (app/layanan/petunjuk.py)."""
+    from .layanan.petunjuk import petunjuk_pola
+    from .models import HasilDeteksi
+    lama = HasilDeteksi.query.filter(HasilDeteksi.status_deteksi == 'perlu_ditinjau',
+                                     HasilDeteksi.pola_anomali.is_(None)).all()
+    for h in lama:
+        h.pola_anomali = petunjuk_pola([k.ke_dict() for k in h.kontribusi])['pola']
+    if lama:
+        db.session.commit()
+        echo('Pola anomali diisi untuk %d hasil deteksi lama.' % len(lama))
 
 
 def migrasi(echo=print):
@@ -68,6 +95,7 @@ def migrasi(echo=print):
     with db.engine.begin() as kon:
         for perintah in INDEKS_TAMBAHAN:
             kon.execute(text(perintah))
+    isi_pola_lama(echo)
 
 
 def daftar_perintah(app):
@@ -101,15 +129,17 @@ def daftar_perintah(app):
     @app.cli.command('segarkan-pegawai')
     def segarkan_pegawai():
         """Baca ulang foto dan email semua akun yang ditautkan ke pegawai SiLAKES (baca saja).
-        Email yang sudah diisi admin tidak ditimpa."""
+        Email yang sudah diisi dan foto yang diunggah dari aplikasi tidak ditimpa."""
         from .api_admin import buat_sumber
+        from .layanan import foto
         from .layanan.pegawai import tautkan_pegawai
         from .layanan.sumber_silakes import GalatSumber
         sumber = buat_sumber()
         daftar = Pengguna.query.filter(Pengguna.akun_silakes.isnot(None), Pengguna.dihapus_pada.is_(None)).all()
         for p in daftar:
             try:
-                info = tautkan_pegawai(p, p.akun_silakes, sumber, app.config['FOLDER_FOTO'], ambil_email=not p.email)
+                info = tautkan_pegawai(p, p.akun_silakes, sumber, app.config['FOLDER_FOTO'], ambil_email=not p.email,
+                                       ambil_foto=not foto.diatur_pengguna(p))
             except GalatSumber as e:
                 db.session.rollback()
                 click.echo('%s: %s' % (p.username, e))
@@ -117,6 +147,30 @@ def daftar_perintah(app):
             db.session.commit()
             click.echo('%s: %s.' % (p.username, _ringkas(p, info)))
         click.echo('%d akun tertaut diperiksa.' % len(daftar))
+
+    @app.cli.command('segarkan-nama-pasien')
+    def segarkan_nama_pasien():
+        """Baca nama pasien dari SiLAKES (baca saja) untuk profil yang tersinkron sebelum nama ikut dibaca.
+        Hanya nama yang kosong yang diisi; dipakai dashboard analitik dan laporan PDF."""
+        from .api_admin import buat_sumber
+        from .layanan.sinkronisasi import nama_pasien
+        from .layanan.sumber_silakes import GalatSumber
+        from .models import ProfilHasil
+        sumber = buat_sumber()
+        kosong = ProfilHasil.query.filter(ProfilHasil.nama_pasien.is_(None)).order_by(ProfilHasil.id_surat_silakes).all()
+        terisi = 0
+        for i in range(0, len(kosong), 500):
+            potongan = kosong[i:i + 500]
+            try:
+                nama = sumber.ambil_nama_pasien([p.id_surat_silakes for p in potongan])
+            except GalatSumber as e:
+                db.session.rollback()
+                raise click.ClickException(str(e))
+            for p in potongan:
+                p.nama_pasien = nama_pasien(nama.get(p.id_surat_silakes))
+                terisi += p.nama_pasien is not None
+            db.session.commit()
+        click.echo('%d profil tanpa nama diperiksa, %d nama diisi.' % (len(kosong), terisi))
 
     @app.cli.command('cek-email')
     @click.option('--kirim-ke', default=None, help='Alamat tujuan email uji. Tanpa opsi ini hanya login SMTP yang diuji.')
