@@ -271,3 +271,67 @@ class PerangkatFcm(db.Model):
     id_pengguna = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False, index=True)
     token = db.Column(db.String(255), nullable=False, unique=True)
     diperbarui_pada = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+
+class KomentarIssue(db.Model):
+    """Komentar pegawai pada issue (tiket yang tampil di daftar issue pegawai). Komentar dapat dibalas satu tingkat
+    (id_induk), dan pengirim dapat menghapus komentarnya sendiri. Komentar yang dihapus dan masih memiliki balasan
+    tetap tampil sebagai 'Komentar dihapus' agar balasannya tidak kehilangan konteks."""
+    __tablename__ = 'komentar_issue'
+    id_komentar = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    id_tiket = db.Column(db.Integer, db.ForeignKey('tiket.id_tiket'), nullable=False, index=True)
+    id_induk = db.Column(db.Integer, db.ForeignKey('komentar_issue.id_komentar'), index=True)
+    id_pengirim = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False)
+    isi = db.Column(db.Text, nullable=False)
+    dibuat_pada = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    dihapus_pada = db.Column(db.DateTime)
+
+    pengirim = db.relationship('Pengguna')
+
+
+JENIS_PESAN_ADMIN = ('pemberitahuan', 'pesan')
+
+
+class PesanAdmin(db.Model):
+    """Pemberitahuan admin ke seluruh petugas, atau pesan admin ke satu petugas (misalnya teguran). Setiap
+    penerima dapat membalas; balasan disimpan per petugas sehingga percakapannya hanya antara petugas itu dan admin."""
+    __tablename__ = 'pesan_admin'
+    id_pesan_admin = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    id_pengirim = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False)
+    jenis = db.Column(db.String(15), nullable=False)
+    judul = db.Column(db.String(120), nullable=False)
+    isi = db.Column(db.Text, nullable=False)
+    dibuat_pada = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
+
+    pengirim = db.relationship('Pengguna')
+    penerima = db.relationship('PenerimaPesanAdmin', back_populates='pesan')
+
+
+class PenerimaPesanAdmin(db.Model):
+    __tablename__ = 'penerima_pesan_admin'
+    id_penerima_pesan = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    id_pesan_admin = db.Column(db.Integer, db.ForeignKey('pesan_admin.id_pesan_admin'), nullable=False, index=True)
+    id_penerima = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False, index=True)
+    dibaca_pada = db.Column(db.DateTime)
+    # Waktu balasan terakhir di percakapan ini; daftar diurutkan dari yang terbaru.
+    diperbarui_pada = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+    pesan = db.relationship('PesanAdmin', back_populates='penerima')
+    pengguna = db.relationship('Pengguna')
+
+
+class BalasanPesanAdmin(db.Model):
+    """Satu balasan pada percakapan pesan admin dengan satu petugas (dari petugas itu atau dari admin)."""
+    __tablename__ = 'balasan_pesan_admin'
+    id_balasan = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    id_pesan_admin = db.Column(db.Integer, db.ForeignKey('pesan_admin.id_pesan_admin'), nullable=False, index=True)
+    # Petugas pemilik percakapan; balasan admin juga dicatat dengan petugas yang dibalas.
+    id_petugas = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False, index=True)
+    id_pengirim = db.Column(db.Integer, db.ForeignKey('pengguna.id_pengguna'), nullable=False)
+    isi = db.Column(db.Text, nullable=False)
+    dikirim_pada = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    # Pengirim dapat mengubah dan menghapus balasannya kapan saja; yang dihapus tampil sebagai "Balasan dihapus".
+    diubah_pada = db.Column(db.DateTime)
+    dihapus_pada = db.Column(db.DateTime)
+
+    pengirim = db.relationship('Pengguna', foreign_keys=[id_pengirim])

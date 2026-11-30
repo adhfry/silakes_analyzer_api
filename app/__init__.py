@@ -1,7 +1,7 @@
 import json
 import os
 import shutil
-from datetime import date
+from datetime import date, datetime
 
 import click
 from flask import Flask, jsonify
@@ -26,12 +26,13 @@ def create_app(konfigurasi=None):
         n = app.config['PROXY_TERPERCAYA']
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=n, x_proto=n, x_host=n)
 
-    from . import api, api_admin, api_akun, api_dashboard, api_tiket
+    from . import api, api_admin, api_akun, api_dashboard, api_komunikasi, api_tiket
     app.register_blueprint(api.bp)
     app.register_blueprint(api_admin.bp)
     app.register_blueprint(api_akun.bp)
     app.register_blueprint(api_dashboard.bp)
     app.register_blueprint(api_tiket.bp)
+    app.register_blueprint(api_komunikasi.bp)
     sock.init_app(app)
 
     @app.errorhandler(413)
@@ -62,6 +63,7 @@ KOLOM_TAMBAHAN = {
     'permintaan_otp': [('coba_lagi_pada', 'DATETIME'), ('email_tertunda', 'VARCHAR(120)')],
     'profil_hasil': [('nama_pasien', 'VARCHAR(255)')],
     'hasil_deteksi': [('pola_anomali', 'VARCHAR(15)')],
+    'balasan_pesan_admin': [('diubah_pada', 'DATETIME'), ('dihapus_pada', 'DATETIME')],
 }
 # SQLite tidak dapat menambah kolom UNIQUE lewat ALTER TABLE, sehingga keunikan email dijaga indeks.
 INDEKS_TAMBAHAN = ['CREATE UNIQUE INDEX IF NOT EXISTS ux_pengguna_email ON pengguna (email)',
@@ -217,6 +219,65 @@ def daftar_perintah(app):
                                 kata_sandi=generate_password_hash(kata_sandi)))
         db.session.commit()
         click.echo('Admin %s dibuat.' % username.lower())
+
+    @app.cli.command('isi-contoh-issue')
+    def isi_contoh_issue():
+        """Data contoh untuk daftar issue pegawai: tiga akun pegawai contoh (nonaktif, tidak dapat masuk) beserta
+        issue dan komentarnya. Aman dijalankan ulang; issue yang sudah ada tidak dibuat ulang."""
+        import secrets
+        from datetime import timedelta
+        from .models import KomentarIssue, PesanTiket, Tiket
+        orang = {}
+        for u, nama in (('contoh1', 'Rina Pegawai (contoh)'), ('contoh2', 'Bayu Pegawai (contoh)'),
+                        ('contoh3', 'Sari Pegawai (contoh)')):
+            p = Pengguna.query.filter_by(username=u).first()
+            if p is None:
+                p = Pengguna(username=u, nama=nama, peran='petugas', status_aktif=False,
+                             kata_sandi=generate_password_hash(secrets.token_urlsafe(24)))
+                db.session.add(p)
+                db.session.flush()
+            orang[u] = p
+        admin = Pengguna.query.filter_by(peran='admin', status_aktif=True).first()
+        contoh = [
+            ('contoh1', 'kritik', 'Grafik tren lambat dimuat untuk periode 90 hari',
+             'Saat periode 90 hari dipilih, grafik tren butuh beberapa detik sebelum tampil dan layar sempat kosong.',
+             [('contoh2', 'Saya juga mengalami hal yang sama di ponsel saya.', [('contoh1', 'Terima kasih, berarti bukan hanya di ponsel saya.')]),
+              ('contoh3', 'Periode 30 hari masih cepat dimuat.', [])]),
+            ('contoh2', 'saran', 'Saringan tanggal pemeriksaan pada daftar hasil',
+             'Akan membantu bila daftar hasil deteksi dapat disaring menurut tanggal pemeriksaan, tidak hanya status.',
+             [('contoh1', 'Setuju, terutama saat meninjau ulang hasil minggu lalu.', [])]),
+            ('contoh3', 'bug', 'Notifikasi terlambat saat mode hemat baterai',
+             'Saat mode hemat baterai aktif, notifikasi profil baru baru muncul setelah aplikasi dibuka.',
+             [('contoh2', 'Coba keluarkan SiLAKES Analyzer dari daftar optimasi baterai di pengaturan ponsel.',
+               [('contoh3', 'Sudah saya coba, notifikasi sekarang langsung masuk.')])]),
+            ('contoh1', 'lainnya', 'Panduan singkat membaca penjelasan SHAP',
+             'Mohon ada panduan singkat bagi pegawai baru tentang cara membaca grafik kontribusi fitur.', []),
+            ('contoh2', 'saran', 'Laporan PDF dashboard per petugas',
+             'Laporan PDF dashboard sebaiknya dapat disaring menurut petugas yang mencatat tindak lanjut.',
+             [('contoh3', 'Ini akan memudahkan rekap mingguan.', [])]),
+        ]
+        kini = datetime.now()
+        dibuat = 0
+        for i, (u, kategori, judul, isi, komentar) in enumerate(contoh):
+            if Tiket.query.filter_by(judul=judul, id_pembuat=orang[u].id_pengguna).first():
+                continue
+            waktu = kini - timedelta(days=len(contoh) - i, hours=3)
+            t = Tiket(id_pembuat=orang[u].id_pengguna, kategori=kategori, judul=judul,
+                      status='diproses' if admin and i % 2 == 0 else 'baru', dibuat_pada=waktu, diperbarui_pada=waktu)
+            db.session.add(t)
+            db.session.flush()
+            db.session.add(PesanTiket(id_tiket=t.id_tiket, id_pengirim=orang[u].id_pengguna, isi=isi, dikirim_pada=waktu))
+            for j, (uk, teks, balasan) in enumerate(komentar):
+                k = KomentarIssue(id_tiket=t.id_tiket, id_pengirim=orang[uk].id_pengguna, isi=teks,
+                                  dibuat_pada=waktu + timedelta(hours=1 + j))
+                db.session.add(k)
+                db.session.flush()
+                for m, (ub, tb) in enumerate(balasan):
+                    db.session.add(KomentarIssue(id_tiket=t.id_tiket, id_induk=k.id_komentar, id_pengirim=orang[ub].id_pengguna,
+                                                 isi=tb, dibuat_pada=waktu + timedelta(hours=2 + j, minutes=10 + m)))
+            dibuat += 1
+        db.session.commit()
+        click.echo('%d issue contoh dibuat; akun contoh: %s.' % (dibuat, ', '.join(sorted(orang))))
 
     @app.cli.command('impor-model')
     @click.option('--ringkasan', 'path_ringkasan', required=True, type=click.Path(exists=True),
